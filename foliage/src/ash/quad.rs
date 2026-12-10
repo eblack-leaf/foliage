@@ -1,10 +1,11 @@
-//! One quad per element: the pipeline six of the seven renderers share.
+//! A quad per element: the pipeline six of the seven renderers share.
 //!
 //! Every renderer here draws the same two triangles and differs only in what it puts on them --
 //! a rounded rectangle's distance field, a regular polygon's, a stroke's four corners, a curve's
 //! distance field, a mark's, a picture's pixels. So the pipeline is built once, generically, and a renderer
-//! supplies the three things that are actually its own: the shader, the shape of its instance, and
-//! whether it reads a texture.
+//! supplies what is actually its own: the shader, the shape of its instance, whether it reads a
+//! texture, and how many quads an instance is drawn as -- one, but for a curve, which draws one
+//! round each of its pieces.
 //!
 //! [`Texts`](crate::ash::text::Texts) is the one that is not here, and the difference is structural
 //! rather than a matter of shader: a run is **one** entry in the stack holding many quads, so it
@@ -41,12 +42,19 @@ pub(crate) struct Recipe {
     pub(crate) depth: u32,
     /// Whether the pipeline reads a texture at group 1.
     pub(crate) sampled: bool,
+    /// How many quads each instance is drawn as: one, but for an element that sizes a quad to each
+    /// of its parts in the vertex stage -- the shader learns which it is drawing from the vertex
+    /// index, six to a quad. Where it is more than one, an instance's quads overlap one another,
+    /// and a pixel two of them cover is drawn by the first only.
+    pub(crate) quads: u32,
 }
 
 /// The pipeline, the quad it is drawn over, and what the GPU is holding.
 pub(crate) struct Quads<I: Pod> {
     pipeline: RenderPipeline,
     corners: Buffer,
+    /// How many quads each instance is drawn as.
+    quads: u32,
     pub(crate) instances: Instances<I>,
 }
 
@@ -107,7 +115,10 @@ impl<I: Pod> Quads<I> {
                 ],
             },
             primitive: Ginkgo::triangles(),
-            depth_stencil: Ginkgo::depth_state(),
+            depth_stencil: match recipe.quads > 1 {
+                true => Ginkgo::depth_once(),
+                false => Ginkgo::depth_state(),
+            },
             multisample: Ginkgo::samples(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
@@ -122,9 +133,10 @@ impl<I: Pod> Quads<I> {
             pipeline,
             corners: device.create_buffer_init(&BufferInitDescriptor {
                 label: Some(recipe.label),
-                contents: bytemuck::cast_slice(&CORNERS),
+                contents: bytemuck::cast_slice(&CORNERS.repeat(recipe.quads as usize)),
                 usage: BufferUsages::VERTEX,
             }),
+            quads: recipe.quads,
             instances: Instances::new(device, recipe.label, capacity),
         }
     }
@@ -148,7 +160,7 @@ impl<I: Pod> Quads<I> {
         pass.set_vertex_buffer(0, self.corners.slice(..));
         pass.set_vertex_buffer(1, self.instances.data());
         pass.set_vertex_buffer(2, self.instances.depths());
-        pass.draw(0..CORNERS.len() as u32, span);
+        pass.draw(0..CORNERS.len() as u32 * self.quads, span);
     }
 }
 

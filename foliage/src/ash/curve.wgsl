@@ -1,33 +1,42 @@
 @group(0) @binding(0)
 var<uniform> viewport: mat4x4<f32>;
 
-// Every curve's pieces, two texels each, a block of them to a curve. A straight piece is its two
+// Every curve's pieces, three texels each, a block of them to a curve. A straight piece is its two
 // ends, then nothing. An arc is its centre and which way its middle points, then where its end is
-// once that middle points along x, its radius, and a one saying it is an arc.
+// once that middle points along x, its radius, and a one saying it is an arc. Either is followed by
+// the rectangle round it: left, top, right, bottom.
 @group(1) @binding(0)
 var courses: texture_2d<f32>;
 
-// How many texels a row of the texture holds. The backend says the same.
-const ROW: u32 = 256u;
+// How many texels a piece takes, and a row of the texture holds. The backend says the same.
+const TEXELS: u32 = 3u;
+const ROW: u32 = 768u;
+
+// How many vertices a quad is: two triangles.
+const CORNERS: u32 = 6u;
+
+// How far past the stroke's edge each quad reaches, in logical pixels: the outer half of its
+// coverage ramp lies there, and without this the fragment stage is never asked about it.
+const MARGIN: f32 = 1.0;
 
 struct Vertex {
+    // Which vertex of the instance's quads this is: six to a quad, a quad to a piece.
+    @builtin(vertex_index) index: u32,
     // The unit quad, one corner per vertex.
     @location(0) corner: vec2<f32>,
-    // Per instance: left, top, right and bottom of what is drawn, in the box's own pixels.
-    @location(1) extent: vec4<f32>,
-    @location(2) color: vec4<f32>,
+    @location(1) color: vec4<f32>,
     // Where the box's top-left corner is, then half the weight, then half the coverage ramp.
-    @location(3) frame: vec4<f32>,
+    @location(2) frame: vec4<f32>,
     // Where the course starts and the way out of it, then where it ends and the way on.
-    @location(4) head: vec4<f32>,
-    @location(5) tail: vec4<f32>,
+    @location(3) head: vec4<f32>,
+    @location(4) tail: vec4<f32>,
     // The first of its texels, how many pieces it has, and whether its ends are cut square.
-    @location(6) pieces: vec3<u32>,
+    @location(5) pieces: vec3<u32>,
     // Per instance, and the backend's own: where the element's rank placed it in the stack.
-    @location(7) depth: f32,
+    @location(6) depth: f32,
     // Per instance: how it and everything it is drawn inside of are turned and scaled.
-    @location(8) pose: vec4<f32>,
-    @location(9) pose_offset: vec2<f32>,
+    @location(7) pose: vec4<f32>,
+    @location(8) pose_offset: vec2<f32>,
 };
 
 struct Fragment {
@@ -43,9 +52,17 @@ struct Fragment {
     @location(5) @interpolate(flat) pieces: vec3<u32>,
 };
 
+// A quad round each piece: the rectangle round it, widened by half the weight and the margin. A
+// quad past the curve's last piece has every corner on one point, which draws nothing.
 @vertex
 fn vertex_entry(vertex: Vertex) -> Fragment {
-    let local = mix(vertex.extent.xy, vertex.extent.zw, vertex.corner);
+    let piece = vertex.index / CORNERS;
+    var local = vec2<f32>(0.0);
+    if (piece < vertex.pieces.y) {
+        let bounds = texel(vertex.pieces.x + TEXELS * piece + 2u);
+        let reach = vertex.frame.z + MARGIN;
+        local = mix(bounds.xy - reach, bounds.zw + reach, vertex.corner);
+    }
     return Fragment(
         viewport * vec4<f32>(posed(vertex.frame.xy + local, vertex.pose, vertex.pose_offset), vertex.depth, 1.0),
         vertex.color,
@@ -95,12 +112,13 @@ fn cut(p: vec2<f32>, end: vec4<f32>, reach: f32) -> f32 {
 
 @fragment
 fn fragment_entry(frag: Fragment) -> @location(0) vec4<f32> {
-    // The nearest of every piece. One field for the whole course, so where two pieces meet there is
-    // nothing to see: a run of strokes drawn one over another doubles its coverage where they
-    // overlap, and this has one distance to every pixel.
+    // The nearest of every piece, whichever piece's quad this is. One field for the whole course,
+    // so where two pieces meet there is nothing to see: a run of strokes drawn one over another
+    // doubles its coverage where they overlap, and this has one distance to every pixel -- and
+    // where two quads overlap, only the first to reach a pixel draws it.
     var nearest = 1.0e6;
     for (var piece = 0u; piece < frag.pieces.y; piece = piece + 1u) {
-        let at = frag.pieces.x + 2u * piece;
+        let at = frag.pieces.x + TEXELS * piece;
         let one = texel(at);
         let two = texel(at + 1u);
         if (two.w > 0.5) {

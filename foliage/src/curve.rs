@@ -1,6 +1,7 @@
 //! Curve -- a stroke along a course of arcs and straight pieces.
 
 use core::f32::consts::{FRAC_PI_2, TAU};
+use std::sync::{Arc, OnceLock};
 
 use tracing::warn;
 
@@ -171,6 +172,31 @@ pub struct Course {
     steps: Vec<Step>,
     /// How much of it is drawn, from where to where along it: fractions of its length.
     drawn: [f32; 2],
+    fit: Fit,
+}
+
+/// The pieces a course's steps are laid as, worked out the first time they are asked for and
+/// shared by every copy of it from then on -- a wire's dashes are one course each drawn in part,
+/// and are copies of it, so laying it once lays it for all of them. A step taken afterwards starts
+/// a fit of its own; saying how much is drawn does not, since that cuts the pieces and does not
+/// change them.
+#[derive(Clone, Default)]
+struct Fit(Arc<OnceLock<Vec<Piece>>>);
+
+impl PartialEq for Fit {
+    /// Always: a fit is what its course's steps say, so two courses alike in those are alike in it.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl core::fmt::Debug for Fit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self.0.get() {
+            Some(_) => "Fit(laid)",
+            None => "Fit(not yet)",
+        })
+    }
 }
 
 /// One step of a course, from wherever the step before it ended.
@@ -223,6 +249,7 @@ impl Course {
             start,
             steps: Vec::new(),
             drawn: [0.0, 1.0],
+            fit: Fit::default(),
         }
     }
 
@@ -252,10 +279,16 @@ impl Course {
         course
     }
 
-    /// Straight on to `to`.
-    pub fn line_to(mut self, to: Position) -> Self {
-        self.steps.push(Step::Line(to));
+    /// This course, then `step`: a course of its own, laid afresh.
+    fn then(mut self, step: Step) -> Self {
+        self.steps.push(step);
+        self.fit = Fit::default();
         self
+    }
+
+    /// Straight on to `to`.
+    pub fn line_to(self, to: Position) -> Self {
+        self.then(Step::Line(to))
     }
 
     /// Round to `to`, turning by `turn` radians on the way: positive bends to the right of the way
@@ -263,15 +296,13 @@ impl Course {
     ///
     /// How much it turns rather than how far it bows, because that is the angle between the way it
     /// leaves and the way it arrives -- and it is what stays the same when the two ends move.
-    pub fn arc_to(mut self, to: Position, turn: f32) -> Self {
-        self.steps.push(Step::Arc(to, turn));
-        self
+    pub fn arc_to(self, to: Position, turn: f32) -> Self {
+        self.then(Step::Arc(to, turn))
     }
 
     /// Round `centre`, by `angle` radians: clockwise where it is positive, and at most a whole turn.
-    pub fn around(mut self, centre: Position, angle: f32) -> Self {
-        self.steps.push(Step::Around(centre, angle));
-        self
+    pub fn around(self, centre: Position, angle: f32) -> Self {
+        self.then(Step::Around(centre, angle))
     }
 
     /// On to `to` along the cubic pulled first toward `toward` and then toward `then`: the curve a
@@ -281,9 +312,8 @@ impl Course {
     /// Followed on arcs, in parts that each meet the cubic where they start and end and go its way
     /// there, halved wherever they would stray from it by more than a twentieth of a pixel -- and
     /// its [`length`](Course::length), and how much of it is drawn, are measured on those arcs.
-    pub fn cubic_to(mut self, toward: Position, then: Position, to: Position) -> Self {
-        self.steps.push(Step::Cubic(toward, then, to));
-        self
+    pub fn cubic_to(self, toward: Position, then: Position, to: Position) -> Self {
+        self.then(Step::Cubic(toward, then, to))
     }
 
     /// How long it is, end to end, in logical pixels: all of it, however much is
@@ -349,6 +379,7 @@ impl Course {
                 blend(self.drawn[0], other.drawn[0], at),
                 blend(self.drawn[1], other.drawn[1], at),
             ],
+            fit: Fit::default(),
         }
     }
 
@@ -364,9 +395,15 @@ impl Course {
         }
     }
 
-    /// Every piece of it, start to end, whether drawn or not. A step that goes nowhere -- to the
-    /// point it starts from, or round a centre it is sitting on -- lays no piece.
-    pub(crate) fn pieces(&self) -> Vec<Piece> {
+    /// Every piece of it, start to end, whether drawn or not: laid the first time they are asked
+    /// for, by this course or any copy of it.
+    pub(crate) fn pieces(&self) -> &[Piece] {
+        self.fit.0.get_or_init(|| self.lay())
+    }
+
+    /// Lays its steps as pieces. A step that goes nowhere -- to the point it starts from, or round a
+    /// centre it is sitting on -- lays no piece.
+    fn lay(&self) -> Vec<Piece> {
         let mut pieces = Vec::new();
         let mut at = point(self.start);
         // Which way the course is going where it has reached, once it has gone anywhere: what a
@@ -448,7 +485,7 @@ impl Course {
             // dot of and a butt end makes nothing of -- what a line of no length draws.
             let mut reached = 0.0;
             let mut spot = point(self.start);
-            for piece in &pieces {
+            for piece in pieces {
                 let length = piece.length();
                 spot = piece.at(from - reached);
                 if from <= reached + length {
@@ -465,7 +502,7 @@ impl Course {
             return laid;
         }
         let mut reached = 0.0;
-        for piece in &pieces {
+        for piece in pieces {
             let length = piece.length();
             let start = from.max(reached);
             let end = to.min(reached + length);
@@ -1154,7 +1191,7 @@ mod tests {
         ];
         for cubic in cubics {
             let [a, b, c, d] = cubic.map(|[x, y]| at(x, y));
-            let pieces = Course::new(a).cubic_to(b, c, d).pieces();
+            let pieces = Course::new(a).cubic_to(b, c, d).pieces().to_vec();
             let strays = strays(cubic, &pieces);
             eprintln!("{cubic:?}: {} pieces, strays {strays}", pieces.len());
             assert!(strays < 2.0 * STRAY, "{cubic:?} strays {strays}");
@@ -1168,8 +1205,25 @@ mod tests {
         // Handles in line with its ends: one straight piece.
         let straight = Course::new(at(0.0, 0.0))
             .cubic_to(at(10.0, 0.0), at(20.0, 0.0), at(30.0, 0.0))
-            .pieces();
+            .pieces()
+            .to_vec();
         assert!(matches!(straight[..], [Piece::Line { .. }]), "{straight:?}");
+    }
+
+    /// A course is laid once for every copy of it, however much of each is drawn -- and a step taken
+    /// after it was laid lays it afresh rather than reusing what it was.
+    #[test]
+    fn a_course_is_laid_once_for_all_its_copies() {
+        let course = Course::new(at(0.0, 0.0)).line_to(at(10.0, 0.0));
+        let laid = course.pieces().as_ptr();
+        assert_eq!(course.clone().drawn(0.2, 0.4).pieces().as_ptr(), laid);
+        let on = course.clone().line_to(at(10.0, 10.0));
+        assert_eq!(on.pieces().len(), 2);
+        assert_eq!(course.pieces().len(), 1);
+        assert_eq!(
+            course.clone().drawn(0.0, 0.5),
+            course.clone().drawn(0.0, 0.5)
+        );
     }
 
     /// How long a course is and where along it a fraction of the way is are measured on all of
@@ -1202,7 +1256,10 @@ mod tests {
     /// the right of the way it goes: from (0, 0) to (2, 0) clockwise, over the top.
     #[test]
     fn an_arc_to_a_point_turns_as_it_was_told() {
-        let pieces = Course::new(at(0.0, 0.0)).arc_to(at(2.0, 0.0), PI).pieces();
+        let pieces = Course::new(at(0.0, 0.0))
+            .arc_to(at(2.0, 0.0), PI)
+            .pieces()
+            .to_vec();
         assert_eq!(pieces.len(), 1);
         let Piece::Arc { centre, radius, .. } = pieces[0] else {
             panic!("a turn is an arc");
@@ -1224,7 +1281,7 @@ mod tests {
             at(150.0, 45.0),
             at(180.0, 20.0),
         ];
-        let pieces = Course::through(points).pieces();
+        let pieces = Course::through(points).pieces().to_vec();
         assert!(pieces.len() >= points.len() - 1);
         assert!(near(pieces[0].start(), point(points[0])));
         assert!(near(pieces.last().unwrap().end(), point(points[4])));
@@ -1246,7 +1303,9 @@ mod tests {
     /// Two points are a straight piece; a run after a piece carries on the way it was going.
     #[test]
     fn a_run_carries_on_from_what_came_before() {
-        let two = Course::through([at(0.0, 0.0), at(10.0, 5.0)]).pieces();
+        let two = Course::through([at(0.0, 0.0), at(10.0, 5.0)])
+            .pieces()
+            .to_vec();
         assert!(matches!(two[..], [Piece::Line { .. }]));
         let carried = Course {
             steps: vec![
@@ -1256,7 +1315,8 @@ mod tests {
             ],
             ..Course::new(at(0.0, 0.0))
         }
-        .pieces();
+        .pieces()
+        .to_vec();
         assert!(matches!(carried[0], Piece::Line { .. }));
         assert!(dot(carried[0].heading_out(), carried[1].heading_in()) > 0.9999);
     }
@@ -1307,10 +1367,12 @@ mod tests {
     /// An arc's rectangle reaches as far as the arc does, not only as far as its ends.
     #[test]
     fn an_arc_is_bounded_where_it_bulges() {
-        let pieces = Course::arc(at(0.0, 0.0), 10.0, -FRAC_PI_2 / 2.0, FRAC_PI_2 / 2.0).pieces();
+        let pieces = Course::arc(at(0.0, 0.0), 10.0, -FRAC_PI_2 / 2.0, FRAC_PI_2 / 2.0)
+            .pieces()
+            .to_vec();
         let bounds = pieces[0].bounds();
         assert!((bounds[2] - 10.0).abs() < 1.0e-4, "{bounds:?}");
-        let whole = Course::arc(at(0.0, 0.0), 10.0, 0.0, TAU).pieces()[0].bounds();
+        let whole = Course::arc(at(0.0, 0.0), 10.0, 0.0, TAU).pieces().to_vec()[0].bounds();
         for (edge, expected) in whole.iter().zip([-10.0, -10.0, 10.0, 10.0]) {
             assert!((edge - expected).abs() < 1.0e-4, "{whole:?}");
         }

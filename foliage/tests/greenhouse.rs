@@ -426,3 +426,81 @@ fn a_curve_is_drawn_where_its_course_runs() {
     // Nowhere near its course.
     assert!(near(through((30.0, 50.0)), ground));
 }
+
+/// See-through curves whose pieces meet and cross, and an arc that bulges past its ends.
+struct Overlaps;
+
+/// Half see-through red, so a pixel blended twice is plainly redder than one blended once.
+const HALF_RED: Color = Color::rgba(1.0, 0.0, 0.0, 0.5);
+
+impl Root for Overlaps {
+    fn take_root(grove: &mut Grove) -> Self {
+        // A corner at (60, 60), where the quads round its two pieces overlap.
+        grove.plant(
+            Curve::new()
+                .course(
+                    Course::new(Position::new(20.0, 20.0))
+                        .line_to(Position::new(60.0, 60.0))
+                        .line_to(Position::new(100.0, 20.0)),
+                )
+                .weight(6.0)
+                .color(HALF_RED),
+        );
+        // Its first piece and its third cross at (150, 50).
+        grove.plant(
+            Curve::new()
+                .course(
+                    Course::new(Position::new(120.0, 20.0))
+                        .line_to(Position::new(180.0, 80.0))
+                        .line_to(Position::new(180.0, 20.0))
+                        .line_to(Position::new(120.0, 80.0)),
+                )
+                .weight(6.0)
+                .color(HALF_RED),
+        );
+        // The right half of the circle of 20 round (50, 100): one piece, bulging to (70, 100).
+        grove.plant(
+            Curve::new()
+                .course(Course::arc(
+                    Position::new(50.0, 100.0),
+                    20.0,
+                    -core::f32::consts::FRAC_PI_2,
+                    core::f32::consts::FRAC_PI_2,
+                ))
+                .weight(4.0)
+                .color(BLUE),
+        );
+        Overlaps
+    }
+
+    fn frame(&mut self, _grove: &mut Grove, _pollen: Pollen) {}
+}
+
+/// A curve is drawn as a quad round each of its pieces, and the quads overlap where pieces meet
+/// and where the course crosses itself -- but every pixel is blended once, so a see-through curve
+/// is as see-through at a corner and a crossing as along a piece. And a piece's quad reaches as
+/// far as the piece does, past its ends where an arc bulges.
+#[test]
+fn a_curve_is_blended_once_where_its_pieces_overlap() {
+    let mut house = Greenhouse::<Overlaps>::new(Area::new(200.0, 130.0));
+    house.frame();
+    let Some(picture) = house.render() else {
+        return;
+    };
+    let pixel = |x: f32, y: f32| picture.at(Position::new(x, y)).unwrap();
+    let along = pixel(40.0, 40.0);
+    assert!(along.green < 0.9, "drawn along its first piece: {along:?}");
+    // Just inside the corner, where both pieces' quads reach.
+    let corner = pixel(60.0, 58.0);
+    assert!(
+        near(corner, along),
+        "{corner:?} at the corner, {along:?} along"
+    );
+    let crossing = pixel(150.0, 50.0);
+    assert!(
+        near(crossing, along),
+        "{crossing:?} at the crossing, {along:?} along"
+    );
+    let bulge = pixel(70.0, 100.0);
+    assert!(near(bulge, BLUE), "{bulge:?} where the arc bulges");
+}

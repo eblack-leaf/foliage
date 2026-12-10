@@ -354,6 +354,17 @@ impl Ginkgo {
         })
     }
 
+    /// The depth state for an element drawn as several quads that overlap one another, each of
+    /// which draws the whole element wherever it reaches: compared strictly, so where two of them
+    /// cover one pixel the first to reach it is the only one drawn there, and nothing is blended
+    /// twice. Every element's depth is its own, so this changes nothing between two elements.
+    pub(crate) fn depth_once() -> Option<DepthStencilState> {
+        Some(DepthStencilState {
+            depth_compare: Some(CompareFunction::Less),
+            ..Self::depth_state()?
+        })
+    }
+
     /// Draws one frame, clearing to `clear` and handing the pass to `draw`.
     ///
     /// Each of `layers` is drawn first, in a pass of its own handed to `layer` with its index:

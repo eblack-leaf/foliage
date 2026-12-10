@@ -2,8 +2,9 @@
 //!
 //! # Why the pieces are on a texture
 //!
-//! A curve is drawn by measuring every pixel against every one of its pieces, so the fragment
-//! stage has to be able to read all of them -- and a course has as many as it has. An instance
+//! A curve is drawn as a quad round each of its pieces, and each pixel of each is measured against
+//! every one of its pieces, so the vertex stage has to be able to read where each piece is and the
+//! fragment stage all of them -- and a course has as many as it has. An instance
 //! cannot carry that many: under the limits web and Android are held to an instance is at most 255
 //! bytes, and 15 values reach the fragment stage, which is room for four pieces or so. A storage
 //! buffer would be the plain answer, and those limits have none. A uniform buffer would do, but it
@@ -31,31 +32,29 @@ use crate::elm::Key;
 use crate::ginkgo::Ginkgo;
 use crate::line::Cap;
 
-/// How many texels one piece takes.
-const TEXELS: u32 = 2;
+/// How many texels one piece takes. `curve.wgsl` says the same.
+const TEXELS: u32 = 3;
 /// How many texels each curve has room for: a block, whatever it uses of it, so a curve whose
 /// course changes is written where it already is.
 const BLOCK: u32 = Course::MOST as u32 * TEXELS;
 /// How many texels a row of the texture holds. `curve.wgsl` says the same.
-const ROW: u32 = 256;
+const ROW: u32 = 4 * BLOCK;
 /// How many curves' blocks a row holds. A block never runs from one row onto the next.
 const PER_ROW: u32 = ROW / BLOCK;
 /// How many rows the texture starts with, doubled whenever it fills.
 const ROWS: u32 = 16;
-/// How far past the stroke's edge the quad reaches, in logical pixels: the outer half of its
-/// coverage ramp lies there, and without this the fragment stage is never asked about it.
-const MARGIN: f32 = 1.0;
 
-/// One curve, in the form the GPU takes it: the rectangle its stroke is drawn in, where its pieces
-/// are, and how thick it is and how its ends are finished.
+/// One curve, in the form the GPU takes it: where its pieces are, and how thick it is and how its
+/// ends are finished.
 ///
-/// The rectangle is round the stroke rather than the curve's box, so a course laid out in a whole
-/// stage's pixels is measured only where it runs.
+/// Drawn as a quad round each of its pieces rather than one round all of it: the rectangle a long
+/// curve spans is mostly not the curve -- a wire across a sheet on the diagonal is a thin stroke
+/// through a large square -- and every pixel drawn is measured against every piece. The quads
+/// overlap where pieces meet, and each draws the whole curve wherever it reaches, so a pixel two of
+/// them cover is drawn by the first only (see [`Recipe::quads`](crate::ash::quad::Recipe)).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct CurveQuad {
-    /// Left, top, right and bottom of what is drawn, in the box's own pixels.
-    pub(crate) extent: [f32; 4],
     pub(crate) color: Color,
     /// Where the box's top-left corner is on the surface, then half the weight, then half the
     /// coverage ramp.
@@ -82,30 +81,9 @@ impl CurveQuad {
             Some(_) if !(laid.dot && instance.cap == Cap::Butt) => laid.count as u32,
             _ => 0,
         };
-        let extent = laid.pieces[..count as usize]
-            .iter()
-            .map(Piece::bounds)
-            .reduce(|one, other| {
-                [
-                    one[0].min(other[0]),
-                    one[1].min(other[1]),
-                    one[2].max(other[2]),
-                    one[3].max(other[3]),
-                ]
-            })
-            .map_or([0.0; 4], |bounds| {
-                let reach = half + MARGIN;
-                [
-                    bounds[0] - reach,
-                    bounds[1] - reach,
-                    bounds[2] + reach,
-                    bounds[3] + reach,
-                ]
-            });
         let [head, tail] = laid.ends.unwrap_or_default();
         let butt = instance.cap == Cap::Butt && laid.ends.is_some();
         Self {
-            extent,
             color: instance.color,
             frame: [
                 instance.origin.x,
@@ -124,7 +102,8 @@ impl CurveQuad {
     }
 }
 
-/// The texels a curve's pieces are written as, two each.
+/// The texels a curve's pieces are written as, three each: what it is, in two, then the rectangle
+/// round it -- left, top, right and bottom -- which its quad is drawn over.
 ///
 /// A straight piece is its two ends. An arc is its centre and which way its middle points, then
 /// where its end is once that middle points along `x`, and its radius: cosines and sines rather
@@ -135,7 +114,9 @@ pub(crate) fn texels(laid: &Laid) -> Vec<[f32; 4]> {
     laid.pieces[..laid.count]
         .iter()
         .flat_map(|piece| match *piece {
-            Piece::Line { from, to } => [[from[0], from[1], to[0], to[1]], [0.0; 4]],
+            Piece::Line { from, to } => {
+                [[from[0], from[1], to[0], to[1]], [0.0; 4], piece.bounds()]
+            }
             Piece::Arc {
                 centre,
                 radius,
@@ -155,6 +136,7 @@ pub(crate) fn texels(laid: &Laid) -> Vec<[f32; 4]> {
                 [
                     [centre[0], centre[1], middle_cos, middle_sin],
                     [end_cos, end_sin, radius, 1.0],
+                    piece.bounds(),
                 ]
             }
         })
@@ -191,7 +173,7 @@ impl Courses {
                 label: Some("courses"),
                 entries: &[BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: ShaderStages::FRAGMENT,
+                    visibility: ShaderStages::VERTEX_FRAGMENT,
                     // Read texel by texel and never filtered: a blend of two pieces is not a piece.
                     ty: BindingType::Texture {
                         sample_type: TextureSampleType::Float { filterable: false },
@@ -400,22 +382,21 @@ mod tests {
         );
     }
 
-    /// What is drawn is the rectangle round the stroke, a pixel wider for its ramp, and in the
-    /// box's own pixels: a quarter round (20, 20) of radius 10 from three o'clock to six.
+    /// Each piece is written with the rectangle round it, in the box's own pixels, which the
+    /// vertex stage widens by half the weight and a pixel for the ramp: a quarter round (20, 20) of
+    /// radius 10 from three o'clock to six.
     #[test]
-    fn a_curve_is_drawn_only_round_its_stroke() {
-        let quad = CurveQuad::new(
-            curve(
-                Course::arc(Position::new(20.0, 20.0), 10.0, 0.0, FRAC_PI_2),
-                Cap::Butt,
-            ),
-            Some(64),
-            1.0,
+    fn a_curve_is_drawn_only_round_its_pieces() {
+        let instance = curve(
+            Course::arc(Position::new(20.0, 20.0), 10.0, 0.0, FRAC_PI_2),
+            Cap::Butt,
         );
-        let expected = [18.0, 18.0, 32.0, 32.0];
-        for (edge, expected) in quad.extent.iter().zip(expected) {
-            assert!((edge - expected).abs() < 1.0e-4, "{:?}", quad.extent);
+        let bounds = texels(&instance.laid)[2];
+        let expected = [20.0, 20.0, 30.0, 30.0];
+        for (edge, expected) in bounds.iter().zip(expected) {
+            assert!((edge - expected).abs() < 1.0e-4, "{bounds:?}");
         }
+        let quad = CurveQuad::new(instance, Some(64), 1.0);
         assert_eq!(quad.pieces, [64, 1, 1]);
         assert_eq!([quad.frame[0], quad.frame[1]], [10.0, 20.0]);
     }
@@ -433,6 +414,14 @@ mod tests {
         };
         assert_eq!(at(1.0), 0.5);
         assert_eq!(at(2.0), 0.25);
+    }
+
+    /// The shader reads the texture laid out as it is written.
+    #[test]
+    fn the_shader_reads_the_texture_as_it_is_written() {
+        let shader = include_str!("curve.wgsl");
+        assert!(shader.contains(&format!("const TEXELS: u32 = {TEXELS}u;")));
+        assert!(shader.contains(&format!("const ROW: u32 = {ROW}u;")));
     }
 
     /// Blocks are handed out along the rows, a whole number to a row.

@@ -60,6 +60,7 @@ use crate::ash::sheet::{MarkQuad, Sheet};
 use crate::ash::text::Texts;
 use crate::color::Color;
 use crate::coordinate::Section;
+use crate::curve::Course;
 use crate::elevation::ResolvedElevation;
 use crate::elm::{Elm, Layered};
 use crate::ginkgo::Ginkgo;
@@ -176,6 +177,7 @@ impl Ash {
                     attributes: &PANEL,
                     depth: 4,
                     sampled: false,
+                    quads: 1,
                 },
                 None,
                 16,
@@ -188,6 +190,7 @@ impl Ash {
                     attributes: &POLYGON,
                     depth: 4,
                     sampled: false,
+                    quads: 1,
                 },
                 None,
                 8,
@@ -200,6 +203,7 @@ impl Ash {
                     attributes: &LINE,
                     depth: 4,
                     sampled: false,
+                    quads: 1,
                 },
                 None,
                 8,
@@ -210,8 +214,9 @@ impl Ash {
                     label: "curve",
                     shader: format!("{posing}{}", include_str!("curve.wgsl")),
                     attributes: &CURVE,
-                    depth: 7,
+                    depth: 6,
                     sampled: true,
+                    quads: Course::MOST as u32,
                 },
                 Some(courses.layout()),
                 8,
@@ -224,6 +229,7 @@ impl Ash {
                     attributes: &ICON,
                     depth: 5,
                     sampled: true,
+                    quads: 1,
                 },
                 Some(sheet.layout()),
                 8,
@@ -236,6 +242,7 @@ impl Ash {
                     attributes: &IMAGE,
                     depth: 5,
                     sampled: true,
+                    quads: 1,
                 },
                 Some(pictures.layout()),
                 8,
@@ -730,15 +737,14 @@ const LINE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
 ];
 /// A curve carries the two ends a butt end is cut across and where its pieces are, so its instance
 /// runs further than a line's before the depth.
-const CURVE: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+const CURVE: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
     1 => Float32x4,
     2 => Float32x4,
     3 => Float32x4,
     4 => Float32x4,
-    5 => Float32x4,
-    6 => Uint32x3,
-    8 => Float32x4,
-    9 => Float32x2,
+    5 => Uint32x3,
+    7 => Float32x4,
+    8 => Float32x2,
 ];
 const ICON: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     1 => Float32x4,

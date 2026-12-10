@@ -26,8 +26,10 @@ field, a regular polygon is another, a line is the distance to a segment, a curv
 the nearest of its arcs and straight pieces, read from a texture of every curve's pieces, an icon is
 a multi-channel distance field sampled from a sheet, a picture is a texture sampled through a crop,
 and a glyph is a coverage texture sampled from the atlas. Nothing is carved into a mesh. So six of
-the renderers are one generic pipeline (`Quads<I>` in `ash/quad.rs`) given three things of their
-own: a shader, the shape of an instance, and whether it reads a texture. Text is the seventh, and differs structurally
+the renderers are one generic pipeline (`Quads<I>` in `ash/quad.rs`) given what is their own: a
+shader, the shape of an instance, whether it reads a texture, and how many quads an instance is
+drawn as -- one, but for a curve, which draws one round each of its pieces, so a long curve is
+measured along it rather than over the whole rectangle it spans. Text is the seventh, and differs structurally
 rather than by shader, because a run is one entry in the stack holding many quads
 ([Text](text.md#one-entry-in-the-stack)).
 
