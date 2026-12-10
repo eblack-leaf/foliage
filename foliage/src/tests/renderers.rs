@@ -5,15 +5,16 @@
 //! right instance, exactly once, and that an unchanged frame costs nothing.
 
 use crate::coordinate::{Area, Position, Section};
+use crate::curve::CurveInstance;
 use crate::icon::IconInstance;
 use crate::image::ImageInstance;
 use crate::line::LineInstance;
 use crate::polygon::PolygonInstance;
 use crate::tests::{grove, resize, section, tick};
 use crate::{
-    Axes, Boxed, Cap, Color, Fill, Fit, Grove, Grow, Image, Leaf, Line, Location, Motion, Palette,
-    Panel, Place, Point, Polygon, Rounding, Sap, Scheme, ScrollTo, Shape, Source, Stem, Text,
-    Timing, Trace, Vein, anchor, left, top,
+    Axes, Boxed, Cap, Color, Course, Curve, Fill, Fit, Grove, Grow, Image, Leaf, Line, Location,
+    Motion, Palette, Panel, Place, Point, Polygon, Rounding, Sap, Scheme, ScrollTo, Shape, Source,
+    Stem, Text, Timing, Trace, Vein, anchor, left, top,
 };
 
 // -- Lines -----------------------------------------------------------------------------------
@@ -450,6 +451,188 @@ fn rounding_a_shape_or_a_stroke_is_dropped() {
     tick(&mut grove);
     assert_eq!(grove.tap(polygon, Vein::Rounding), None);
     assert_eq!(grove.tap(stroke, Vein::Rounding), None);
+}
+
+// -- Curves -----------------------------------------------------------------------------------
+
+fn curve(grove: &Grove, leaf: Leaf) -> CurveInstance {
+    grove
+        .elm
+        .curves
+        .holding(leaf)
+        .expect("the backend is holding this curve")
+}
+
+/// An arc round the middle of a 20 box, from `from` to `to`.
+fn arc(from: f32, to: f32) -> Course {
+    Course::arc(Position::new(10.0, 10.0), 8.0, from, to)
+}
+
+#[test]
+fn a_curve_extracts_its_box_its_course_and_its_stroke() {
+    let mut grove = grove();
+    let course = Course::arc(Position::new(24.0, 24.0), 20.0, 0.5, 2.0);
+    let leaf = grove.plant(
+        Curve::new()
+            .course(course.clone())
+            .weight(3.0)
+            .cap(Cap::Round)
+            .color(Palette::Accent)
+            .at(square(48.0)),
+    );
+    tick(&mut grove);
+    let held = curve(&grove, leaf);
+    assert_eq!(held.origin, Position::new(0.0, 0.0));
+    assert_eq!(held.laid, course.laid());
+    assert_eq!(held.weight, 3.0);
+    assert_eq!(held.cap, Cap::Round);
+    assert_eq!(held.color, Scheme::default().color(Palette::Accent));
+    assert_eq!(grove.tap(leaf, Vein::Course), Some(Sap::Course(course)));
+}
+
+/// Undeclared, a curve is what a line is: a muted hairline, butt-ended -- and going nowhere, as a
+/// line of no length, until something says where it goes.
+#[test]
+fn a_bare_curve_is_a_muted_hairline_going_nowhere() {
+    let mut grove = grove();
+    let leaf = grove.plant(Curve::new().weight(0.2).at(square(20.0)));
+    tick(&mut grove);
+    let held = curve(&grove, leaf);
+    assert!(held.laid.dot);
+    assert_eq!(held.weight, 1.0);
+    assert_eq!(held.cap, Cap::Butt);
+    assert_eq!(held.color, Scheme::default().color(Palette::Muted));
+    assert_eq!(grove.tap(leaf, Vein::Weight), Some(Sap::Weight(1.0)));
+    assert_eq!(grove.tap(leaf, Vein::Cap), Some(Sap::Cap(Cap::Butt)));
+}
+
+/// The verb a line is thickened with thickens a curve too -- and moves nothing, because a curve is
+/// placed by the box it was given rather than grown around its stroke.
+#[test]
+fn a_curves_weight_is_drawing_and_not_placement() {
+    let mut grove = grove();
+    let leaf = grove.plant(Curve::new().at(square(30.0)));
+    tick(&mut grove);
+    grove.weight(leaf, 4.0);
+    tick(&mut grove);
+    assert_eq!(curve(&grove, leaf).weight, 4.0);
+    assert_eq!(
+        section(&grove, leaf),
+        Section::from_edges(0.0, 0.0, 30.0, 30.0)
+    );
+}
+
+/// A course blends to a course, so the blend is written back over the declaration, and reading it
+/// back says where the motion has reached: a curve drawn in from one end is half drawn half way.
+#[test]
+fn a_course_in_motion_is_written_back_over_its_declaration() {
+    let mut grove = grove();
+    let whole = arc(1.0, 3.0);
+    let leaf = grove.plant(
+        Curve::new()
+            .course(whole.clone().drawn(0.0, 0.0))
+            .at(square(20.0)),
+    );
+    tick(&mut grove);
+    grove.animate(leaf, Motion::Curve(whole.clone()), Timing::ms(100));
+    tick(&mut grove);
+    crate::tests::advance(&mut grove, 50);
+    tick(&mut grove);
+    let half = whole.clone().drawn(0.0, 0.5);
+    assert_eq!(
+        grove.tap(leaf, Vein::Course),
+        Some(Sap::Course(half.clone()))
+    );
+    assert_eq!(curve(&grove, leaf).laid, half.laid());
+    crate::tests::advance(&mut grove, 50);
+    tick(&mut grove);
+    assert_eq!(curve(&grove, leaf).laid, whole.laid());
+}
+
+/// Two courses built differently have nothing to blend between, so a curve moving from one to the
+/// other takes the other as soon as it starts.
+#[test]
+fn a_course_built_otherwise_is_taken_at_once() {
+    let mut grove = grove();
+    let leaf = grove.plant(Curve::new().course(arc(0.0, 1.0)).at(square(20.0)));
+    tick(&mut grove);
+    let through = Course::through([
+        Position::new(0.0, 10.0),
+        Position::new(10.0, 0.0),
+        Position::new(20.0, 10.0),
+    ]);
+    grove.animate(leaf, Motion::Curve(through.clone()), Timing::ms(100));
+    tick(&mut grove);
+    crate::tests::advance(&mut grove, 10);
+    tick(&mut grove);
+    assert_eq!(grove.tap(leaf, Vein::Course), Some(Sap::Course(through)));
+}
+
+/// F8, on the property curves add: a direct write cancels the motion moving it.
+#[test]
+fn coursing_cancels_a_course_in_motion() {
+    let mut grove = grove();
+    let leaf = grove.plant(Curve::new().course(arc(0.0, 0.0)).at(square(20.0)));
+    tick(&mut grove);
+    grove.animate(leaf, Motion::Curve(arc(0.0, 6.0)), Timing::ms(100));
+    tick(&mut grove);
+    crate::tests::advance(&mut grove, 50);
+    tick(&mut grove);
+    grove.course(leaf, arc(0.0, 1.0));
+    tick(&mut grove);
+    crate::tests::advance(&mut grove, 200);
+    tick(&mut grove);
+    assert_eq!(
+        grove.tap(leaf, Vein::Course),
+        Some(Sap::Course(arc(0.0, 1.0)))
+    );
+}
+
+/// A curve taken down mid-motion takes its motion with it, as anything else's does.
+#[test]
+fn a_pruned_curve_stops_moving() {
+    let mut grove = grove();
+    let leaf = grove.plant(Curve::new().course(arc(0.0, 0.0)).at(square(20.0)));
+    tick(&mut grove);
+    grove.animate(leaf, Motion::Curve(arc(0.0, 6.0)), Timing::ms(1000));
+    tick(&mut grove);
+    assert!(!grove.aspen.idle());
+    grove.prune(leaf);
+    tick(&mut grove);
+    assert!(grove.aspen.idle());
+}
+
+/// A polygon's shape and a curve's course are different properties of different elements: each
+/// verb is dropped on the other's element, and touches nothing moving there.
+#[test]
+fn a_course_and_a_shape_are_each_their_own() {
+    let mut grove = grove();
+    let polygon = grove.plant(Polygon::new().sides(3.0).at(square(20.0)));
+    let coursed = grove.plant(Curve::new().course(arc(0.0, 0.0)).at(square(20.0)));
+    tick(&mut grove);
+    grove.animate(coursed, Motion::Curve(arc(0.0, 2.0)), Timing::ms(100));
+    // Refused, as any motion naming something the element does not have.
+    grove.animate(polygon, Motion::Curve(arc(0.0, 1.0)), Timing::ms(100));
+    tick(&mut grove);
+    grove.reshape(
+        coursed,
+        Shape {
+            sides: 5.0,
+            rounding: 0.0,
+            rotation: 0.0,
+        },
+    );
+    grove.course(polygon, arc(0.0, 1.0));
+    tick(&mut grove);
+    crate::tests::advance(&mut grove, 200);
+    tick(&mut grove);
+    assert_eq!(
+        grove.tap(coursed, Vein::Course),
+        Some(Sap::Course(arc(0.0, 2.0)))
+    );
+    assert_eq!(shape(&grove, polygon).shape[0], 3.0);
+    assert_eq!(grove.tap(polygon, Vein::Course), None);
+    assert_eq!(grove.tap(coursed, Vein::Shape), None);
 }
 
 // -- Icons -----------------------------------------------------------------------------------

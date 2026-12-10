@@ -1,16 +1,16 @@
 # The backend
 
 Two subsystems sit below extraction. `Ash`
-([`ash/`](https://github.com/eblack-leaf/foliage/tree/main/foliage/src/ash)) is the six renderers
+([`ash/`](https://github.com/eblack-leaf/foliage/tree/main/foliage/src/ash)) is the seven renderers
 and the one stack across them. `Ginkgo`
 ([`ginkgo/`](https://github.com/eblack-leaf/foliage/tree/main/foliage/src/ginkgo)) is the GPU: the
 device, the surface, and everything sized against it. Both are built when the platform hands over a
 window, dropped when it takes the window back, and invisible to everything above them.
 
-## Six renderers, one quad
+## Seven renderers, one quad
 
-Six kinds of element own a pipeline and an instance buffer: panels, polygons, lines, icons, images
-and text. Everything else, the fields included, is assembled from those. Every one of them draws the
+Seven kinds of element own a pipeline and an instance buffer: panels, polygons, lines, curves, icons,
+images and text. Everything else, the fields included, is assembled from those. Every one of them draws the
 same geometry, a unit quad of two triangles:
 
 ```rust,ignore
@@ -22,11 +22,12 @@ pub(crate) const CORNERS: [[f32; 2]; 6] = [
 ```
 
 What differs is what the fragment shader does inside it: a rounded rectangle is a signed distance
-field, a regular polygon is another, a line is the distance to a segment, an icon is a multi-channel
-distance field sampled from a sheet, a picture is a texture sampled through a crop, and a glyph is a
-coverage texture sampled from the atlas. Nothing is carved into a mesh. So five of the renderers are
-one generic pipeline (`Quads<I>` in `ash/quad.rs`) given three things of their own: a shader, the
-shape of an instance, and whether it samples a texture. Text is the sixth, and differs structurally
+field, a regular polygon is another, a line is the distance to a segment, a curve the distance to
+the nearest of its arcs and straight pieces, read from a texture of every curve's pieces, an icon is
+a multi-channel distance field sampled from a sheet, a picture is a texture sampled through a crop,
+and a glyph is a coverage texture sampled from the atlas. Nothing is carved into a mesh. So six of
+the renderers are one generic pipeline (`Quads<I>` in `ash/quad.rs`) given three things of their
+own: a shader, the shape of an instance, and whether it reads a texture. Text is the seventh, and differs structurally
 rather than by shader, because a run is one entry in the stack holding many quads
 ([Text](text.md#one-entry-in-the-stack)).
 
@@ -63,7 +64,7 @@ candidate for a full rewrite.
 
 ## One stack, many renderers
 
-Everything draws back to front with alpha blending, so there is one stack across all six renderers,
+Everything draws back to front with alpha blending, so there is one stack across all seven renderers,
 ordered by rank. Each renderer keeps its own slots sorted by rank, and `Ash::restack` merges them:
 
 ```rust,ignore

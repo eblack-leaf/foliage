@@ -19,7 +19,7 @@ tree" and `branch` was already the verb that makes one.
 | `Leaf` | A name for one element. Handed out before the element exists, never reused |
 | `Seed` | An element described before it exists: what `plant` and `branch` take |
 | `Stem` | An element that draws nothing: a box, a trunk, something to hide or disable at once |
-| `Panel`, `Text`, `Icon`, `Image`, `Polygon`, `Line` | The six elements that draw |
+| `Panel`, `Text`, `Icon`, `Image`, `Polygon`, `Line`, `Curve` | The seven elements that draw |
 | `TextInput`, `TextArea` | The fields: one leaf each, several elements underneath |
 | `Grow` | The trait carrying every write. Implemented by `Grove` and `Sprig`, sealed |
 | `Place`, `Boxed` | The traits a seed states itself with: behaviour, and (for a box) `at` |
@@ -58,7 +58,7 @@ than describing it from outside.
 | `Rowan` | Resolution: declarations into boxes, clips, ranks and products | `rowan.rs`, `placement/` |
 | `Aspen` | Motion: tweens, channels, timers and sequences on one clock | `aspen/` |
 | `Elm` | Extraction: what changed, as render instances | `elm.rs` |
-| `Ash` | The render backend: six renderers and one stack | `ash/` |
+| `Ash` | The render backend: seven renderers and one stack | `ash/` |
 | `Ginkgo` | The GPU: device, surface, and where the scale factor stops | `ginkgo/` |
 | `Frond` | A leaf divided into leaflets that is still one leaf: the fields | `frond.rs` |
 | `Lichen` | Opinionated parts built on foliage, in a crate of their own | `lichen/` |

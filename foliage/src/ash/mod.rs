@@ -13,11 +13,11 @@
 //!
 //! # This is where the density lives
 //!
-//! Everything above this line is written in logical pixels. Four of the six renderers cannot build
+//! Everything above this line is written in logical pixels. Five of the seven renderers cannot build
 //! what the GPU draws without knowing how large a device pixel is -- a glyph is cut at a density, a
-//! stroke's axis-aligned edges are snapped to whole ones, a mark's distance range is converted into
-//! a screen-space one, a picture is uploaded at its own resolution -- so each takes what extraction
-//! declared and derives the instance here. That is what keeps `Ginkgo`'s line honest: the scale
+//! stroke's axis-aligned edges are snapped to whole ones, a curve's edge is ramped across exactly
+//! one, a mark's distance range is converted into a screen-space one, a picture is uploaded at its
+//! own resolution -- so each takes what extraction declared and derives the instance here. That is what keeps `Ginkgo`'s line honest: the scale
 //! factor is applied below it and nowhere above.
 //!
 //! # The stack is shared
@@ -34,8 +34,8 @@
 //! order, so a span is one draw of one range.
 //!
 //! The binding is in that cut because a picture is one texture each: two images at neighbouring
-//! ranks are two spans, and everything else in the engine binds one thing or nothing and so never
-//! cuts on it.
+//! ranks are two spans, and everything else in the engine binds one thing or nothing -- a mark's
+//! sheet, every curve's pieces -- and so never cuts on it.
 //!
 //! Clipping is applied to the pass as a scissor rather than carried in an instance and tested per
 //! fragment, so it costs nothing per element and every renderer has it without a line of shader.
@@ -51,6 +51,7 @@
 use tracing::field::Empty;
 use tracing::trace_span;
 
+use crate::ash::curve::{Courses, CurveQuad, texels};
 use crate::ash::layer::{Laid, Layers};
 use crate::ash::line::LineQuad;
 use crate::ash::picture::{PictureQuad, Pictures};
@@ -70,6 +71,7 @@ use crate::polygon::PolygonInstance;
 use crate::text::font::Fonts;
 
 pub(crate) mod atlas;
+mod curve;
 mod instances;
 mod layer;
 mod line;
@@ -98,6 +100,7 @@ pub(crate) struct Ash {
     panels: Quads<PanelInstance>,
     polygons: Quads<PolygonInstance>,
     lines: Quads<LineQuad>,
+    curves: Quads<CurveQuad>,
     icons: Quads<MarkQuad>,
     images: Quads<PictureQuad>,
     texts: Texts,
@@ -105,6 +108,8 @@ pub(crate) struct Ash {
     sheet: Sheet,
     /// Every uploaded picture, one texture each.
     pictures: Pictures,
+    /// Every curve's pieces, on one texture.
+    courses: Courses,
     /// The draws, in order. One per run of the stack sharing a renderer, a clip and a binding.
     spans: Vec<Span>,
     /// The stack itself, kept between walks for its capacity.
@@ -145,6 +150,7 @@ enum Renderer {
     Panel,
     Polygon,
     Line,
+    Curve,
     Icon,
     Image,
     Text,
@@ -156,6 +162,7 @@ impl Ash {
     pub(crate) fn new(ginkgo: &Ginkgo) -> Self {
         let sheet = Sheet::new(ginkgo);
         let pictures = Pictures::new(ginkgo);
+        let courses = Courses::new(ginkgo);
         // Every renderer turns and scales what it lays out the same way, so every shader starts
         // from the one function that does.
         let posing = include_str!("pose.wgsl");
@@ -197,6 +204,18 @@ impl Ash {
                 None,
                 8,
             ),
+            curves: Quads::new(
+                ginkgo,
+                Recipe {
+                    label: "curve",
+                    shader: format!("{posing}{}", include_str!("curve.wgsl")),
+                    attributes: &CURVE,
+                    depth: 7,
+                    sampled: true,
+                },
+                Some(courses.layout()),
+                8,
+            ),
             icons: Quads::new(
                 ginkgo,
                 Recipe {
@@ -224,6 +243,7 @@ impl Ash {
             texts: Texts::new(ginkgo),
             sheet,
             pictures,
+            courses,
             spans: Vec::new(),
             stack: Vec::new(),
             composites: Vec::new(),
@@ -285,6 +305,24 @@ impl Ash {
         for key in &elm.lines.withdrawn {
             self.lines.instances.withdraw(*key);
         }
+        for wanted in &elm.curves.written {
+            // Written only where they changed, so a curve that moved and kept its course touches
+            // nothing on the texture.
+            let first = self
+                .courses
+                .hold(ginkgo, wanted.key, texels(&wanted.instance.laid));
+            self.curves.instances.write(
+                wanted.key,
+                wanted.rank,
+                wanted.clip,
+                0,
+                CurveQuad::new(wanted.instance, first, scale),
+            );
+        }
+        for key in &elm.curves.withdrawn {
+            self.curves.instances.withdraw(*key);
+            self.courses.release(*key);
+        }
         for wanted in &elm.icons.written {
             // Packing on first sight, so a mark costs one upload for the life of the program and a
             // frame that draws one already packed touches no texture.
@@ -339,6 +377,7 @@ impl Ash {
         self.panels.instances.flush(device, queue);
         self.polygons.instances.flush(device, queue);
         self.lines.instances.flush(device, queue);
+        self.curves.instances.flush(device, queue);
         self.icons.instances.flush(device, queue);
         self.images.instances.flush(device, queue);
         self.texts.flush(device, queue);
@@ -349,6 +388,7 @@ impl Ash {
             self.panels.instances.disturbed(),
             self.polygons.instances.disturbed(),
             self.lines.instances.disturbed(),
+            self.curves.instances.disturbed(),
             self.icons.instances.disturbed(),
             self.images.instances.disturbed(),
             self.texts.disturbed(),
@@ -395,6 +435,8 @@ impl Ash {
         self.panels.instances.forget();
         self.polygons.instances.forget();
         self.lines.instances.forget();
+        self.curves.instances.forget();
+        self.courses.forget();
         self.icons.instances.forget();
         self.images.instances.forget();
         self.texts.forget();
@@ -443,6 +485,11 @@ impl Ash {
         gather(
             self.lines.instances.ranks(),
             Renderer::Line,
+            &mut self.stack,
+        );
+        gather(
+            self.curves.instances.ranks(),
+            Renderer::Curve,
             &mut self.stack,
         );
         gather(
@@ -510,6 +557,10 @@ impl Ash {
                     self.lines.instances.set_depth(entry.slot, depth);
                     (self.lines.instances.clip(entry.slot), 0)
                 }
+                Renderer::Curve => {
+                    self.curves.instances.set_depth(entry.slot, depth);
+                    (self.curves.instances.clip(entry.slot), 0)
+                }
                 Renderer::Icon => {
                     self.icons.instances.set_depth(entry.slot, depth);
                     (self.icons.instances.clip(entry.slot), 0)
@@ -567,6 +618,7 @@ impl Ash {
         self.panels.instances.flush_depths(queue);
         self.polygons.instances.flush_depths(queue);
         self.lines.instances.flush_depths(queue);
+        self.curves.instances.flush_depths(queue);
         self.icons.instances.flush_depths(queue);
         self.images.instances.flush_depths(queue);
         self.texts.flush_depths(queue);
@@ -617,6 +669,7 @@ impl Ash {
                 Renderer::Panel => self.panels.draw(pass, range, None),
                 Renderer::Polygon => self.polygons.draw(pass, range, None),
                 Renderer::Line => self.lines.draw(pass, range, None),
+                Renderer::Curve => self.curves.draw(pass, range, Some(self.courses.binding())),
                 Renderer::Icon => self.icons.draw(pass, range, Some(self.sheet.binding())),
                 // A picture whose texture is not held yet is skipped rather than drawn against
                 // someone else's: it appears on the frame its pixels arrive.
@@ -674,6 +727,18 @@ const LINE: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     3 => Float32x3,
     5 => Float32x4,
     6 => Float32x2,
+];
+/// A curve carries the two ends a butt end is cut across and where its pieces are, so its instance
+/// runs further than a line's before the depth.
+const CURVE: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    1 => Float32x4,
+    2 => Float32x4,
+    3 => Float32x4,
+    4 => Float32x4,
+    5 => Float32x4,
+    6 => Uint32x3,
+    8 => Float32x4,
+    9 => Float32x2,
 ];
 const ICON: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     1 => Float32x4,

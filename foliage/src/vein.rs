@@ -1,4 +1,5 @@
 use crate::coordinate::{Area, Position, Section};
+use crate::curve::Course;
 use crate::elevation::Elevation;
 use crate::icon::Field;
 use crate::image::{Fit, Plate};
@@ -57,9 +58,10 @@ pub enum Vein {
     /// Resolved rather than declared, on the same terms as `Drawn`: the two ends as the layout
     /// answered them and scrolling moved them, not the grammar they were written in.
     Ends,
-    /// How thick a stroke is drawn, in logical pixels. `None` on anything that is not a stroke.
+    /// How thick a stroke is drawn, in logical pixels: a line's or a curve's. `None` on anything
+    /// that is not a stroke.
     Weight,
-    /// How a stroke's ends are finished.
+    /// How a stroke's ends are finished: a line's or a curve's.
     Cap,
     /// What a regular polygon looks like: its sides, its rounding and its rotation.
     ///
@@ -67,6 +69,11 @@ pub enum Vein {
     /// because a blend of two shapes is a shape and is written back over the declaration -- the same
     /// standing [`Opacity`](Vein::Opacity) has.
     Shape,
+    /// Where a curve runs, and how much of it is drawn.
+    ///
+    /// While a [`Motion::Curve`](crate::Motion::Curve) is running this is where it has reached, on the
+    /// same standing [`Shape`](Vein::Shape) has.
+    Course,
     /// Which registered mark an icon draws.
     Mark,
     /// Which registered picture an image draws.
@@ -170,6 +177,8 @@ pub enum Sap {
     Cap(Cap),
     /// A regular polygon's sides, rounding and rotation.
     Shape(Shape),
+    /// Where a curve runs, and how much of it is drawn.
+    Course(Course),
     /// Which registered mark an icon draws.
     Mark(Field),
     /// Which registered picture an image draws.

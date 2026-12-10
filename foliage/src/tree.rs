@@ -1,4 +1,5 @@
 use crate::coordinate::{Area, Position};
+use crate::curve::{Course, CurvePigment};
 use crate::elevation::Elevation;
 use crate::elm::{Chlorophyll, Outline, PanelPigment, Pigment};
 use crate::icon::{Field, IconPigment};
@@ -111,6 +112,7 @@ pub(crate) struct Tree {
     texts: Kind<TextPigment>,
     polygons: Kind<PolygonPigment>,
     lines: Kind<LinePigment>,
+    curves: Kind<CurvePigment>,
     icons: Kind<IconPigment>,
     images: Kind<ImagePigment>,
     grids: Side<Grid>,
@@ -361,6 +363,7 @@ impl Tree {
             texts: Kind::default(),
             polygons: Kind::default(),
             lines: Kind::default(),
+            curves: Kind::default(),
             icons: Kind::default(),
             images: Kind::default(),
             grids: Side::new(1 << 8),
@@ -605,6 +608,7 @@ impl Tree {
             Some(Pigment::Text(pigment)) => self.texts.push(slot, pigment),
             Some(Pigment::Polygon(pigment)) => self.polygons.push(slot, pigment),
             Some(Pigment::Line(pigment)) => self.lines.push(slot, pigment),
+            Some(Pigment::Curve(pigment)) => self.curves.push(slot, pigment),
             Some(Pigment::Icon(pigment)) => self.icons.push(slot, pigment),
             Some(Pigment::Image(pigment)) => self.images.push(slot, pigment),
             None => NONE,
@@ -752,6 +756,7 @@ impl Tree {
                 Chlorophyll::Text => self.texts.remove(at),
                 Chlorophyll::Polygon => self.polygons.remove(at),
                 Chlorophyll::Line => self.lines.remove(at),
+                Chlorophyll::Curve => self.curves.remove(at),
                 Chlorophyll::Icon => self.icons.remove(at),
                 Chlorophyll::Image => self.images.remove(at),
             };
@@ -1111,6 +1116,11 @@ impl Tree {
         Some(self.lines.items[self.pigmented(leaf, Chlorophyll::Line)?])
     }
 
+    /// What the curve renderer on `leaf` was told, or `None` if `leaf` is not a curve.
+    pub(crate) fn curve_pigment(&self, leaf: Leaf) -> Option<&CurvePigment> {
+        Some(&self.curves.items[self.pigmented(leaf, Chlorophyll::Curve)?])
+    }
+
     /// What the icon renderer on `leaf` was told, or `None` if `leaf` is not a mark.
     pub(crate) fn icon_pigment(&self, leaf: Leaf) -> Option<IconPigment> {
         Some(self.icons.items[self.pigmented(leaf, Chlorophyll::Icon)?])
@@ -1224,6 +1234,29 @@ impl Tree {
         true
     }
 
+    /// Runs `leaf` along another course, reporting whether it is a curve at all.
+    pub(crate) fn set_course(&mut self, leaf: Leaf, course: Course) -> bool {
+        let Some(at) = self.pigmented(leaf, Chlorophyll::Curve) else {
+            return false;
+        };
+        self.curves.items[at].course = course;
+        self.restyled(leaf);
+        true
+    }
+
+    /// Thickens or thins a curve, reporting whether `leaf` is one.
+    ///
+    /// Drawing rather than placement, where a line's weight is placement: a curve's box is the one
+    /// it was given, so nothing about where anything sits changes for it.
+    pub(crate) fn set_curve_weight(&mut self, leaf: Leaf, stroke: Stroke) -> bool {
+        let Some(at) = self.pigmented(leaf, Chlorophyll::Curve) else {
+            return false;
+        };
+        self.curves.items[at].weight = stroke.weight;
+        self.restyled(leaf);
+        true
+    }
+
     /// Swaps the mark `leaf` draws, reporting whether it is an icon at all.
     pub(crate) fn set_mark(&mut self, leaf: Leaf, field: Field) -> bool {
         let Some(at) = self.pigmented(leaf, Chlorophyll::Icon) else {
@@ -1259,6 +1292,11 @@ impl Tree {
         Some(self.polygon_pigment(leaf)?.shape)
     }
 
+    /// Where `leaf` runs and how much of it is drawn, or `None` if it is not a curve.
+    pub(crate) fn course(&self, leaf: Leaf) -> Option<&Course> {
+        Some(&self.curve_pigment(leaf)?.course)
+    }
+
     /// What `leaf` is filled with, whichever renderer holds the fill, or `None` if it has none.
     ///
     /// One question across the renderers, because a fill is one property: the same
@@ -1276,6 +1314,7 @@ impl Tree {
             Chlorophyll::Text => Some(self.texts.items[at].fill),
             Chlorophyll::Polygon => Some(self.polygons.items[at].fill),
             Chlorophyll::Line => Some(self.lines.items[at].fill),
+            Chlorophyll::Curve => Some(self.curves.items[at].fill),
             Chlorophyll::Icon => Some(self.icons.items[at].fill),
             Chlorophyll::Image | Chlorophyll::None => None,
         }
@@ -1303,6 +1342,7 @@ impl Tree {
             Chlorophyll::Text => self.texts.items[at].fill = fill,
             Chlorophyll::Polygon => self.polygons.items[at].fill = fill,
             Chlorophyll::Line => self.lines.items[at].fill = fill,
+            Chlorophyll::Curve => self.curves.items[at].fill = fill,
             Chlorophyll::Icon => self.icons.items[at].fill = fill,
             Chlorophyll::Image | Chlorophyll::None => return false,
         }
@@ -1700,6 +1740,7 @@ fn chlorophyll(pigment: &Pigment) -> Chlorophyll {
         Pigment::Text(_) => Chlorophyll::Text,
         Pigment::Polygon(_) => Chlorophyll::Polygon,
         Pigment::Line(_) => Chlorophyll::Line,
+        Pigment::Curve(_) => Chlorophyll::Curve,
         Pigment::Icon(_) => Chlorophyll::Icon,
         Pigment::Image(_) => Chlorophyll::Image,
     }

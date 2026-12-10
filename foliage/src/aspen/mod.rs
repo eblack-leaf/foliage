@@ -50,6 +50,7 @@
 //! | [`Motion::Trace`] | two ends, where the declaration is a trace | `resolve` |
 //! | [`Motion::Color`], [`Motion::Palette`] | a color, where the declaration is a [`Fill`] | `extract` |
 //! | [`Motion::Polygon`] | a shape, like its declaration | `animate` -- written back |
+//! | [`Motion::Curve`] | a course, like its declaration | `animate` -- written back |
 //! | [`Motion::Scroll`] | an offset, where the target is a [`ScrollTo`] | `resolve`, at R4 |
 //! | [`Motion::Shift`] | a shift, like its declaration | `animate` -- written back |
 //! | [`Motion::Slide`], [`Motion::Turn`], [`Motion::Scale`] | a pose, like its declaration | `animate` -- written back |
@@ -81,6 +82,7 @@ use tracing::{debug, trace_span};
 
 use crate::color::Color;
 use crate::coordinate::{Position, Section};
+use crate::curve::Course;
 use crate::grove::Grove;
 use crate::leaf::{Leaf, Named};
 use crate::line::Stretched;
@@ -184,6 +186,15 @@ pub enum Motion {
     /// Dropped, like any op naming something it does not apply to, if the element is not a
     /// [`Polygon`](crate::Polygon).
     Polygon(Shape),
+    /// Where a curve runs, and how much of it is drawn. Blended step by step into a course built
+    /// the same way, and laid again every frame, so its pieces stay joined while they move -- and
+    /// a curve drawn none of the way going to the same course drawn whole is drawn in, the way a
+    /// pen would draw it. A course built differently has nothing to blend with, and is taken at
+    /// once.
+    ///
+    /// Dropped, like any op naming something it does not apply to, if the element is not a
+    /// [`Curve`](crate::Curve).
+    Curve(Course),
     /// How far the element is drawn from where the layout put it, as
     /// [`shift`](crate::Grow::shift) writes it: a pair of numbers, so it blends plainly and is
     /// written back over the declaration, as an opacity is. What eases a thing drawn aside back
@@ -208,6 +219,7 @@ impl Motion {
             Motion::Color(_) | Motion::Palette(_) => Property::Fill,
             Motion::Scroll(_) => Property::Scroll,
             Motion::Polygon(_) => Property::Shape,
+            Motion::Curve(_) => Property::Course,
             Motion::Shift(_) => Property::Shift,
             Motion::Turn(_) => Property::Turn,
             Motion::Scale(_) => Property::Scale,
@@ -252,6 +264,7 @@ pub(crate) enum Property {
     Fill,
     Scroll,
     Shape,
+    Course,
     Shift,
     Turn,
     Scale,
@@ -261,12 +274,13 @@ pub(crate) enum Property {
 impl Property {
     /// Every property a motion can be running on, which is what an element being taken down has to
     /// be cleared from.
-    const ALL: [Property; 9] = [
+    const ALL: [Property; 10] = [
         Property::Location,
         Property::Opacity,
         Property::Fill,
         Property::Scroll,
         Property::Shape,
+        Property::Course,
         Property::Shift,
         Property::Turn,
         Property::Scale,
@@ -314,6 +328,8 @@ enum Moving {
     /// written back over the declaration every frame and the element holds where the motion has
     /// reached rather than where it began or where it is going.
     Shape { from: Shape, to: Shape },
+    /// Both ends, as a shape: a course blends to a course.
+    Course { from: Course, to: Course },
     /// Both ends, for the reason opacity carries both: the blend is written back over the
     /// declaration every frame.
     Shift { from: Position, to: Position },
@@ -699,6 +715,7 @@ fn applies(tree: &Tree, leaf: Leaf, motion: &Motion) -> bool {
         Motion::Trace(_) => tree.trace(leaf).is_some(),
         Motion::Color(_) | Motion::Palette(_) => tree.fill(leaf).is_some(),
         Motion::Polygon(_) => tree.shape(leaf).is_some(),
+        Motion::Curve(_) => tree.course(leaf).is_some(),
         Motion::Opacity(_)
         | Motion::Shift(_)
         | Motion::Scroll(_)
@@ -800,6 +817,15 @@ fn begin(
                 return false;
             };
             (Property::Shape, Moving::Shape { from, to })
+        }
+        Motion::Curve(to) => {
+            // Written back every frame, as a shape is, so what the element declares is the course
+            // it currently runs along.
+            let Some(from) = tree.course(leaf).cloned() else {
+                aspen.release(within);
+                return false;
+            };
+            (Property::Course, Moving::Course { from, to })
         }
         Motion::Shift(to) => {
             // Written back every frame, so what the element declares is where it currently is.
@@ -934,6 +960,7 @@ fn stirred(tree: &mut Tree, leaf: Leaf, moving: &Moving) {
         Moving::Fill(_) => tree.restyled(leaf),
         Moving::Opacity { .. }
         | Moving::Shape { .. }
+        | Moving::Course { .. }
         | Moving::Shift { .. }
         | Moving::Turn { .. }
         | Moving::Scale { .. }
@@ -958,6 +985,9 @@ fn land(tree: &mut Tree, sought: &mut Vec<(Leaf, ScrollTo)>, leaf: Leaf, moving:
         Moving::Opacity { to, .. } => tree.set_opacity(leaf, *to),
         Moving::Shape { to, .. } => {
             tree.set_shape(leaf, *to);
+        }
+        Moving::Course { to, .. } => {
+            tree.set_course(leaf, to.clone());
         }
         Moving::Shift { to, .. } => tree.set_shift(leaf, *to),
         Moving::Turn { to, .. } => tree.set_pose(leaf, |pose| pose.turn = *to),
@@ -1084,6 +1114,9 @@ fn step(
     }
     if let Moving::Shape { from, to } = motioning.moving {
         tree.set_shape(leaf, from.blend(to, at));
+    }
+    if let Moving::Course { from, to } = &motioning.moving {
+        tree.set_course(leaf, from.blend(to, at));
     }
     if let Moving::Shift { from, to } = motioning.moving {
         let by = Position::new(blend(from.x, to.x, at), blend(from.y, to.y, at));

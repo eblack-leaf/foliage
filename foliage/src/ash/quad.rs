@@ -1,10 +1,10 @@
-//! One quad per element: the pipeline five of the six renderers share.
+//! One quad per element: the pipeline six of the seven renderers share.
 //!
 //! Every renderer here draws the same two triangles and differs only in what it puts on them --
-//! a rounded rectangle's distance field, a regular polygon's, a stroke's four corners, a mark's
-//! distance field, a picture's pixels. So the pipeline is built once, generically, and a renderer
+//! a rounded rectangle's distance field, a regular polygon's, a stroke's four corners, a curve's
+//! distance field, a mark's, a picture's pixels. So the pipeline is built once, generically, and a renderer
 //! supplies the three things that are actually its own: the shader, the shape of its instance, and
-//! whether it samples a texture.
+//! whether it reads a texture.
 //!
 //! [`Texts`](crate::ash::text::Texts) is the one that is not here, and the difference is structural
 //! rather than a matter of shader: a run is **one** entry in the stack holding many quads, so it
@@ -39,7 +39,7 @@ pub(crate) struct Recipe {
     pub(crate) attributes: &'static [VertexAttribute],
     /// Which shader location the depth arrives at, which is one past the instance's own.
     pub(crate) depth: u32,
-    /// Whether the pipeline samples a texture at group 1.
+    /// Whether the pipeline reads a texture at group 1.
     pub(crate) sampled: bool,
 }
 

@@ -185,9 +185,16 @@ impl Grove {
                 let stretched = self.elements.stretched(leaf)?;
                 Sap::Ends(stretched.from, stretched.to)
             }
-            Vein::Weight => Sap::Weight(self.tree.stroke(leaf)?.weight),
-            Vein::Cap => Sap::Cap(self.tree.line_pigment(leaf)?.cap),
+            Vein::Weight => Sap::Weight(match self.tree.stroke(leaf) {
+                Some(stroke) => stroke.weight,
+                None => self.tree.curve_pigment(leaf)?.weight,
+            }),
+            Vein::Cap => Sap::Cap(match self.tree.line_pigment(leaf) {
+                Some(pigment) => pigment.cap,
+                None => self.tree.curve_pigment(leaf)?.cap,
+            }),
             Vein::Shape => Sap::Shape(self.tree.shape(leaf)?),
+            Vein::Course => Sap::Course(self.tree.course(leaf)?.clone()),
             Vein::Mark => Sap::Mark(self.tree.icon_pigment(leaf)?.field),
             Vein::Picture => Sap::Picture(self.tree.image_pigment(leaf)?.plate),
             Vein::Fit => Sap::Fit(self.tree.image_pigment(leaf)?.fit),

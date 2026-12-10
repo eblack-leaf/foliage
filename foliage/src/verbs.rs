@@ -115,9 +115,10 @@ pub trait Grow: Queues {
     ///
     /// What [`Line::weight`](crate::Line::weight) declares, written again. Placement rather than
     /// decoration, as it is there: the stroke's box is grown by half of it, so the stroke is laid
-    /// out again.
+    /// out again. On a [`Curve`](crate::Curve) it is what [`Curve::weight`](crate::Curve::weight)
+    /// declares, and decoration, as it is there: the curve is drawn inside the box it was given.
     ///
-    /// Dropped if the element is not a stroke.
+    /// Dropped if the element is not a line or a curve.
     fn weight(&mut self, leaf: Leaf, weight: f32) {
         self.queue(Op::Weight { leaf, weight });
     }
@@ -348,6 +349,17 @@ pub trait Grow: Queues {
     /// Dropped if the element is not a [`Polygon`](crate::Polygon).
     fn reshape(&mut self, leaf: Leaf, shape: Shape) {
         self.queue(Op::Reshape { leaf, shape });
+    }
+
+    /// Runs a curve along another course: what [`Curve::course`](crate::Curve::course) declares,
+    /// written again -- how much of it is drawn included.
+    ///
+    /// One value rather than a verb per piece, because a course is one thought and because
+    /// [`Motion::Curve`](crate::Motion::Curve) moves it as one.
+    ///
+    /// Dropped if the element is not a [`Curve`](crate::Curve).
+    fn course(&mut self, leaf: Leaf, course: crate::curve::Course) {
+        self.queue(Op::Course { leaf, course });
     }
 
     /// Swaps which registered mark an icon draws.

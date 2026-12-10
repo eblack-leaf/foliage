@@ -2,8 +2,8 @@
 //! but the public surface -- which is the whole of what an app's own tests can reach.
 
 use foliage::{
-    Area, Boxed, Color, Greenhouse, Grove, Grow, Leaf, Location, Motion, Palette, Panel, Place,
-    Pollen, Position, Root, Source, Stem, Timing, Tween, left, top,
+    Area, Boxed, Cap, Color, Course, Curve, Greenhouse, Grove, Grow, Leaf, Location, Motion,
+    Palette, Panel, Place, Pollen, Position, Root, Source, Stem, Timing, Tween, left, top,
 };
 
 /// A square that counts its clicks, and a fade an app can start.
@@ -297,4 +297,132 @@ fn a_pose_is_drawn() {
     // 20..40.
     assert!(near(at(130.0, 30.0), BLUE), "{:?}", at(130.0, 30.0));
     assert!(near(at(110.0, 10.0), ground), "{:?}", at(110.0, 10.0));
+}
+
+/// A quarter of a circle, a whole one, and a course through five points drawn half way.
+struct Curves;
+
+/// Where the course through points runs, in its own box's pixels. Symmetric about its middle point,
+/// so half way along it is exactly there.
+const THROUGH: [(f32, f32); 5] = [
+    (10.0, 30.0),
+    (55.0, 10.0),
+    (100.0, 30.0),
+    (145.0, 50.0),
+    (190.0, 30.0),
+];
+
+impl Root for Curves {
+    fn take_root(grove: &mut Grove) -> Self {
+        // Round (50, 50), the stroke 4 thick on a circle of 28: from 26 out to 30. Clockwise from
+        // three o'clock to six, which on a screen whose `y` runs down is the quarter below and to
+        // the right. Its box is the window's, so its course is in the window's pixels.
+        grove.plant(
+            Curve::new()
+                .course(Course::arc(
+                    Position::new(50.0, 50.0),
+                    28.0,
+                    0.0,
+                    core::f32::consts::FRAC_PI_2,
+                ))
+                .weight(4.0)
+                .color(RED),
+        );
+        // The whole way round (150, 50), with butt ends.
+        grove.plant(
+            Curve::new()
+                .course(Course::arc(
+                    Position::new(150.0, 50.0),
+                    28.0,
+                    0.0,
+                    core::f32::consts::TAU,
+                ))
+                .weight(4.0)
+                .cap(Cap::Butt)
+                .color(BLUE),
+        );
+        // In a box of its own along the bottom, so its course is measured from that box's corner.
+        grove.plant(
+            Curve::new()
+                .course(
+                    Course::through(THROUGH.map(|(x, y)| Position::new(x, y))).drawn(0.0, 0.5),
+                )
+                .weight(4.0)
+                .color(RED)
+                .at(Location::new().xs(left(0.px()).width(200.px()), top(100.px()).height(60.px()))),
+        );
+        Curves
+    }
+
+    fn frame(&mut self, _grove: &mut Grove, _pollen: Pollen) {}
+}
+
+/// A curve is drawn along its course, as much of it as is drawn and nowhere else: not past its
+/// ends, not in an arc's hollow, not off the course -- and one that goes the whole way round is
+/// drawn the whole way round. A course through points passes through every one of them.
+#[test]
+fn a_curve_is_drawn_where_its_course_runs() {
+    let mut house = Greenhouse::<Curves>::new(Area::new(200.0, 170.0));
+    house.frame();
+    let Some(picture) = house.render() else {
+        return;
+    };
+    let ground = house.grove().scheme().color(Palette::Surface);
+    // A point `radius` from `(x, y)` at `angle`, clockwise from three o'clock.
+    let at = |x: f32, y: f32, radius: f32, angle: f32| {
+        picture
+            .at(Position::new(
+                x + radius * angle.cos(),
+                y + radius * angle.sin(),
+            ))
+            .unwrap()
+    };
+    let eighth = core::f32::consts::FRAC_PI_4;
+    // On the stroke, inside the arc.
+    assert!(
+        near(at(50.0, 50.0, 28.0, eighth), RED),
+        "{:?}",
+        at(50.0, 50.0, 28.0, eighth)
+    );
+    assert!(near(at(50.0, 50.0, 28.0, 0.3), RED));
+    assert!(near(at(50.0, 50.0, 28.0, 1.3), RED));
+    // On its circle, past its ends.
+    assert!(
+        near(at(50.0, 50.0, 28.0, -eighth), ground),
+        "{:?}",
+        at(50.0, 50.0, 28.0, -eighth)
+    );
+    assert!(near(at(50.0, 50.0, 28.0, 3.0 * eighth + 1.0), ground));
+    assert!(near(at(50.0, 50.0, 28.0, core::f32::consts::PI), ground));
+    // Inside and outside it, within the arc.
+    assert!(near(at(50.0, 50.0, 20.0, eighth), ground));
+    assert!(near(at(50.0, 50.0, 0.0, 0.0), ground));
+    assert!(near(at(50.0, 50.0, 34.0, eighth), ground));
+    // The whole one, all the way round its circle, butt ends and all.
+    for step in 0..16 {
+        let angle = step as f32 * core::f32::consts::TAU / 16.0;
+        let on = at(150.0, 50.0, 28.0, angle);
+        assert!(near(on, BLUE), "{on:?} at {angle}");
+    }
+    assert!(near(at(150.0, 50.0, 36.0, 0.0), ground));
+    assert!(near(at(150.0, 50.0, 20.0, 0.0), ground));
+    // Through its second point, which is in the half drawn, and not its last two. Its first is
+    // where its butt end cuts it, half way across that pixel.
+    let through = |(x, y): (f32, f32)| picture.at(Position::new(x, 100.0 + y)).unwrap();
+    for drawn in &THROUGH[1..2] {
+        assert!(
+            near(through(*drawn), RED),
+            "{:?} at {drawn:?}",
+            through(*drawn)
+        );
+    }
+    for undrawn in &THROUGH[3..] {
+        assert!(
+            near(through(*undrawn), ground),
+            "{:?} at {undrawn:?}",
+            through(*undrawn)
+        );
+    }
+    // Nowhere near its course.
+    assert!(near(through((30.0, 50.0)), ground));
 }

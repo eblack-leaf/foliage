@@ -73,7 +73,7 @@ impl LineQuad {
 ///
 /// Capped at half the weight, so a stroke thinner than its own ramp still reaches full coverage
 /// along its centreline at any angle.
-fn feather(half: f32, scale: f32) -> f32 {
+pub(super) fn feather(half: f32, scale: f32) -> f32 {
     (0.5 / scale).min(half)
 }
 

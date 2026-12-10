@@ -16,7 +16,7 @@
 //!
 //! A [`Panel`](crate::Panel) and a [`Polygon`](crate::Polygon) are described entirely in logical
 //! pixels, so one value is both what is compared here and what the vertex buffer holds. The other
-//! four are not, and each for the same reason: turning what the element declares into what the GPU
+//! five are not, and each for the same reason: turning what the element declares into what the GPU
 //! draws needs the display's density, and the density stops at the backend
 //! ([`Ginkgo`](crate::ginkgo)).
 //!
@@ -24,6 +24,7 @@
 //! |---|---|---|
 //! | [`Text`](crate::Text) | cells and characters | the cut ink, snapped to device pixels |
 //! | [`Line`](crate::Line) | two ends and a weight | four corners, axis-aligned ones snapped |
+//! | [`Curve`](crate::Curve) | a box, a course and a weight | how wide a device pixel of its edge is |
 //! | [`Icon`](crate::Icon) | a box and a field | the sheet rect, and the field's screen-space range |
 //! | [`Image`](crate::Image) | a box and a plate | which texture to bind |
 //!
@@ -45,6 +46,7 @@ use tracing::trace_span;
 use crate::aspen::Departed;
 use crate::color::Color;
 use crate::coordinate::{Area, Position, Section};
+use crate::curve::{CurveInstance, CurvePigment};
 use crate::elevation::ResolvedElevation;
 use crate::grove::Grove;
 use crate::icon::{IconInstance, IconPigment};
@@ -81,6 +83,8 @@ pub(crate) enum Chlorophyll {
     Polygon,
     /// A straight stroke between two points.
     Line,
+    /// A stroke along a course of arcs and straight pieces.
+    Curve,
     /// A vector mark, from a distance field.
     Icon,
     /// A picture, fitted into its box.
@@ -97,6 +101,7 @@ pub(crate) enum Pigment {
     Text(TextPigment),
     Polygon(PolygonPigment),
     Line(LinePigment),
+    Curve(CurvePigment),
     Icon(IconPigment),
     Image(ImagePigment),
 }
@@ -142,6 +147,7 @@ pub(crate) struct Elm {
     pub(crate) panels: Instances<PanelInstance>,
     pub(crate) polygons: Instances<PolygonInstance>,
     pub(crate) lines: Instances<LineInstance>,
+    pub(crate) curves: Instances<CurveInstance>,
     pub(crate) icons: Instances<IconInstance>,
     pub(crate) images: Instances<ImageInstance>,
     /// Pictures whose pixels were replaced since the last batch, in name order and each once.
@@ -184,12 +190,14 @@ impl Elm {
         let written = self.panels.written.len()
             + self.polygons.written.len()
             + self.lines.written.len()
+            + self.curves.written.len()
             + self.icons.written.len()
             + self.images.written.len()
             + self.texts.written.len();
         let withdrawn = self.panels.withdrawn.len()
             + self.polygons.withdrawn.len()
             + self.lines.withdrawn.len()
+            + self.curves.withdrawn.len()
             + self.icons.withdrawn.len()
             + self.images.withdrawn.len()
             + self.texts.withdrawn.len();
@@ -202,6 +210,7 @@ impl Elm {
         self.panels.open();
         self.polygons.open();
         self.lines.open();
+        self.curves.open();
         self.icons.open();
         self.images.open();
         self.texts.open();
@@ -212,6 +221,7 @@ impl Elm {
         self.panels.close();
         self.polygons.close();
         self.lines.close();
+        self.curves.close();
         self.icons.close();
         self.images.close();
         self.texts.close();
@@ -260,6 +270,7 @@ impl Elm {
             Chlorophyll::Panel => self.panels.withdraw(key),
             Chlorophyll::Polygon => self.polygons.withdraw(key),
             Chlorophyll::Line => self.lines.withdraw(key),
+            Chlorophyll::Curve => self.curves.withdraw(key),
             Chlorophyll::Icon => self.icons.withdraw(key),
             Chlorophyll::Image => self.images.withdraw(key),
             Chlorophyll::Text => self.texts.withdraw(key),
@@ -293,6 +304,7 @@ impl Elm {
         self.panels.forget();
         self.polygons.forget();
         self.lines.forget();
+        self.curves.forget();
         self.icons.forget();
         self.images.forget();
         self.texts.forget();
@@ -836,6 +848,24 @@ fn state(
                 pose: painted.posed,
             };
             grove.elm.lines.want(leaf, rank, painted.clip, instance);
+            true
+        }
+        Chlorophyll::Curve => {
+            let Some(pigment) = grove.tree.curve_pigment(leaf) else {
+                return false;
+            };
+            // The course is read plainly, as a polygon's shape is: a course blends to a course, so
+            // a motion moving one writes it back over the declaration every frame, and what the
+            // element holds is already where the motion has reached.
+            let instance = CurveInstance {
+                origin: painted.section.position,
+                color: tint(grove, leaf, pigment.fill).faded(painted.opacity),
+                laid: pigment.course.laid(),
+                weight: pigment.weight,
+                cap: pigment.cap,
+                pose: painted.posed,
+            };
+            grove.elm.curves.want(leaf, rank, painted.clip, instance);
             true
         }
         Chlorophyll::Icon => {

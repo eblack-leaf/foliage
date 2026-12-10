@@ -8,9 +8,9 @@
 //! run a middling distance are broken; the many attendances, some of which cross the whole sheet,
 //! are drawn whole, fine and quiet.
 
-use foliage::{Color, Elevation, Fill, Grove, Grow, Leaf, Line, Motion, Place, Point, Pollen, Source, Timing, Tween};
+use foliage::{Color, Curve, Elevation, Fill, Grove, Grow, Leaf, Motion, Place, Pollen, Timing, Tween};
 
-use lichen::wire::{Spot, dashes, length};
+use lichen::wire::{Spot, dashes};
 use lichen::{Look, Route, Stroke, Wire};
 
 use crate::board::{Board, Edge, Id, Link};
@@ -115,7 +115,8 @@ const HIDDEN: usize = 56;
 
 /// A wire as the sheet draws it. Most are the sprout's own; a review is a hidden line, dashed at
 /// a fixed pitch whatever its length, which the sprout's fixed pool of dashes cannot do -- so the
-/// sprout's wire runs unseen beside it, for its route and its bead.
+/// sprout's wire runs unseen beside it, for its route and its bead, and each dash is its course
+/// drawn only where the dash is.
 struct Run {
     wire: Wire,
     dashes: Vec<Leaf>,
@@ -140,8 +141,7 @@ impl Run {
                     .map(|_| {
                         grove.branch(
                             paper,
-                            Line::new()
-                                .between(Point::new(0.px(), 0.px()), Point::new(0.px(), 0.px()))
+                            Curve::new()
                                 .weight(look.weight)
                                 .color(theme::line())
                                 .intangible()
@@ -165,13 +165,15 @@ impl Run {
         if self.dashes.is_empty() {
             return;
         }
-        let points = self.wire.points();
-        let count = ((length(points) / PITCH).round() as usize).clamp(2, HIDDEN);
-        let runs = dashes(points, count, DASH);
+        let Some(course) = self.wire.course() else {
+            return;
+        };
+        let count = ((course.length() / PITCH).round() as usize).clamp(2, HIDDEN);
+        let runs = dashes(count, DASH, 1.0);
         for (n, &dash) in self.dashes.iter().enumerate() {
             match runs.get(n) {
                 Some(&(a, b)) => {
-                    grove.between(dash, Point::new(a.0.px(), a.1.px()), Point::new(b.0.px(), b.1.px()));
+                    grove.course(dash, course.clone().drawn(a, b));
                     if n >= self.lit && self.shown {
                         grove.visible(dash, true);
                     }
@@ -392,9 +394,10 @@ impl Wires {
 
     /// Lets the rubber band go: snapped back to where it was drawn from, or simply gone.
     pub fn release(&mut self, grove: &mut Grove, snap_back: bool) {
-        let points = self.band.points().to_vec();
-        match (snap_back, points.first(), points.last()) {
-            (true, Some(&from), Some(&end)) => {
+        let ends = self.band.course().map(|course| (course.along(0.0).0, course.along(1.0).0));
+        match (snap_back, ends) {
+            (true, Some((from, end))) => {
+                let (from, end) = ((from.x, from.y), (end.x, end.y));
                 let tween = grove.tween(0.0, 1.0, Timing::ms(240).ease(foliage::Ease::Accelerate));
                 self.retract = Some((tween, from, end));
             }

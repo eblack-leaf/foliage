@@ -139,6 +139,11 @@ pub(crate) enum Op {
         leaf: Leaf,
         shape: crate::polygon::Shape,
     },
+    /// Runs a curve along another course.
+    Course {
+        leaf: Leaf,
+        course: crate::curve::Course,
+    },
     /// Swaps which registered mark an icon draws.
     Mark {
         leaf: Leaf,

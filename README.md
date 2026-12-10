@@ -185,8 +185,8 @@ fn android_main(activity: foliage::AndroidApp) {
 
 ## What draws, and what is assembled
 
-Six elements own a render pipeline and an instance buffer: `Panel`, `Text`, `Icon`, `Image`,
-`Polygon` and `Line`. Everything else is assembly on top of those — `TextInput` and `TextArea` are
+Seven elements own a render pipeline and an instance buffer: `Panel`, `Text`, `Icon`, `Image`,
+`Polygon`, `Line` and `Curve`. Everything else is assembly on top of those — `TextInput` and `TextArea` are
 a run of glyphs, a caret and a selection made of panels — and draws nothing of its own. Only the state that actually changed is
 drained into the backend each frame.
 

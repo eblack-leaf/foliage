@@ -227,7 +227,12 @@ fn drain(grove: &mut Grove) {
                     dropped("weight", leaf, "not live");
                     continue;
                 }
-                if grove.tree.set_stroke(leaf, Stroke::new(weight)) {
+                // A line's weight is placement and a curve's is drawing, so one of the two writes it
+                // and the other has nothing to say.
+                let stroke = Stroke::new(weight);
+                let weighted = grove.tree.set_stroke(leaf, stroke)
+                    || grove.tree.set_curve_weight(leaf, stroke);
+                if weighted {
                     debug!(leaf = leaf.id(), weight, "weighted");
                 } else {
                     dropped("weight", leaf, "is not a stroke");
@@ -439,6 +444,19 @@ fn drain(grove: &mut Grove) {
                     debug!(leaf = leaf.id(), "reshaped");
                 } else {
                     dropped("reshape", leaf, "has no shape to reshape");
+                }
+            }
+            Op::Course { leaf, course } => {
+                if !grove.tree.is_live(leaf) {
+                    dropped("course", leaf, "not live");
+                    continue;
+                }
+                cancel(grove, "course", leaf, Property::Course);
+                course.warn_if_long();
+                if grove.tree.set_course(leaf, course) {
+                    debug!(leaf = leaf.id(), "coursed");
+                } else {
+                    dropped("course", leaf, "is not a curve");
                 }
             }
             Op::Mark { leaf, field } => {
